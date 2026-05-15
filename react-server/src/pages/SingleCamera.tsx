@@ -1,5 +1,5 @@
 import { useParams } from "react-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAppDispatch, useAppSelector } from "../feature/store/reduxHooks";
 import {
   type CameraOut,
@@ -61,6 +61,7 @@ export default function SingleCamera() {
     timestamps: [] as string[],
   });
   const [cameraConfig, setCameraConfig] = useState<CameraConfiguration>();
+  const streamContainerRef = useRef<HTMLDivElement>(null);
 
   // Start camera mutation
   const { mutateAsync: startCamera, isPending: isStarting } = useMutation({
@@ -266,6 +267,61 @@ export default function SingleCamera() {
       : <MemoImg src={camera.url as any} alt="Live Stream" />;
   }
 
+  const handleCaptureSnapshot = () => {
+    const container = streamContainerRef.current;
+    if (!container) {
+      alert("Stream not found.");
+      return;
+    }
+
+    const video = container.querySelector("video");
+    const img = container.querySelector('img[alt="Live Stream"]') as HTMLImageElement | null;
+
+    let width = 0;
+    let height = 0;
+    let source: HTMLVideoElement | HTMLImageElement | null = null;
+
+    if (video && video.videoWidth > 0 && video.videoHeight > 0) {
+      source = video;
+      width = video.videoWidth;
+      height = video.videoHeight;
+    } else if (img && img.complete && img.naturalWidth > 0) {
+      source = img;
+      width = img.naturalWidth;
+      height = img.naturalHeight;
+    }
+
+    if (!source || width === 0 || height === 0) {
+      alert("No active stream to capture. Start the camera first.");
+      return;
+    }
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    try {
+      ctx.drawImage(source, 0, 0, width, height);
+    } catch {
+      alert("Unable to capture snapshot from this stream.");
+      return;
+    }
+
+    canvas.toBlob((blob) => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `snapshot-${camera_id ?? "camera"}-${Date.now()}.png`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    }, "image/png");
+  };
+
   const handlePrintTable = () => {
     const table = document.getElementById("log_table");
     if (!table) {
@@ -273,39 +329,85 @@ export default function SingleCamera() {
       return;
     }
 
-    const printWindow = window.open("", "PRINT", "height=600,width=800")!;
+    const generatedAt = new Date().toLocaleString();
+    const cameraLabel = location ?? camera_id ?? "Unknown";
 
-    printWindow.document.write(`
+    const iframe = document.createElement("iframe");
+    iframe.setAttribute(
+      "style",
+      "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden"
+    );
+    document.body.appendChild(iframe);
+
+    const printDoc = iframe.contentWindow?.document;
+    if (!printDoc) {
+      document.body.removeChild(iframe);
+      alert("Unable to open print view.");
+      return;
+    }
+
+    printDoc.open();
+    printDoc.write(`
+    <!DOCTYPE html>
     <html>
       <head>
-        <title>Report</title>
+        <title>Camera Report - ${cameraLabel}</title>
         <style>
-          table {
-            width: 100%;
-            border-collapse: collapse;
-            font-family: Arial, sans-serif;
-          }
-          table, th, td {
-            border: 1px solid #ccc;
-            padding: 8px;
-          }
-          th {
-            background: #f4f4f4;
-            font-weight: bold;
-          }
+          body { font-family: Arial, sans-serif; margin: 24px; color: #111; }
+          h1 { font-size: 1.25rem; margin: 0 0 4px; }
+          .meta { font-size: 0.875rem; color: #555; margin-bottom: 20px; }
+          table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
+          table, th, td { border: 1px solid #ccc; padding: 8px; text-align: left; vertical-align: top; }
+          th { background: #f4f4f4; font-weight: bold; }
+          @media print { body { margin: 12px; } }
         </style>
       </head>
       <body>
-        <h2>Report</h2>
+        <h1>Camera Logs Report</h1>
+        <p class="meta">Camera: ${cameraLabel}<br/>Generated: ${generatedAt}<br/>Entries: ${tableNotifications.length}</p>
         ${table.outerHTML}
       </body>
     </html>
   `);
+    printDoc.close();
 
-    printWindow.document.close();
-    printWindow.focus();
-    printWindow.print();
-    printWindow.close();
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      iframe.remove();
+    };
+
+    const runPrint = () => {
+      const win = iframe.contentWindow;
+
+      if (!win) {
+        cleanup();
+        return;
+      }
+
+      // Wait a bit so browser fully renders iframe contents
+      setTimeout(() => {
+        win.focus();
+
+        // Attach AFTERPRINT before print call
+        win.onafterprint = cleanup;
+
+        win.print();
+
+        // fallback cleanup
+        setTimeout(() => {
+          cleanup();
+        }, 5000);
+
+      }, 300);
+    };
+
+    if (iframe.contentWindow?.document.readyState === "complete") {
+      runPrint();
+    } else {
+      iframe.onload = runPrint;
+    }
   };
 
   return (
@@ -318,7 +420,7 @@ export default function SingleCamera() {
               Camera: {location ?? "Unknown Location"}
             </h1>
 
-            <div className="mx-auto relative mb-6 aspect-video w-[70%] overflow-hidden rounded-lg bg-black">
+            <div ref={streamContainerRef} className="mx-auto relative mb-6 aspect-video w-[70%] overflow-hidden rounded-lg bg-black">
               {<CameraStream showStream={showStream} camera={camera} />/* {generatedCamerasStream(url)} */}
             </div>
             <div className="flex justify-center space-x-4 mb-8 w-[70%] mx-auto">
@@ -483,11 +585,19 @@ export default function SingleCamera() {
                 )}
               </div>
             </div>
-            <div className="mt-6 space-y-3" onClick={handlePrintTable}>
-              <button className="flex h-10 w-full items-center justify-center rounded-lg bg-primary px-4 text-sm font-bold text-white transition-opacity hover:opacity-90">
+            <div className="mt-6 space-y-3">
+              <button
+                type="button"
+                onClick={handleCaptureSnapshot}
+                className="flex h-10 w-full items-center justify-center rounded-lg bg-primary px-4 text-sm font-bold text-white transition-opacity hover:opacity-90"
+              >
                 <span>Capture Snapshot</span>
               </button>
-              <button className="flex h-10 w-full items-center justify-center rounded-lg bg-black/10 dark:bg-white/10 px-4 text-sm font-bold text-black dark:text-white transition-colors hover:bg-black/20 dark:hover:bg-white/20">
+              <button
+                type="button"
+                onClick={handlePrintTable}
+                className="flex h-10 w-full items-center justify-center rounded-lg bg-black/10 dark:bg-white/10 px-4 text-sm font-bold text-black dark:text-white transition-colors hover:bg-black/20 dark:hover:bg-white/20"
+              >
                 <span>Generate Report</span>
               </button>
             </div>
